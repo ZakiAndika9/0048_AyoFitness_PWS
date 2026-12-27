@@ -29,7 +29,7 @@ export const sequelize = new Sequelize(
       updatedAt: 'updated_at'
     },
     pool: {
-      max: 15,
+      max: 1,
       min: 0,
       acquire: 30000,
       idle: 10000

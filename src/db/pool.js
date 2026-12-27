@@ -11,6 +11,9 @@ if (!databaseUrl) {
 export const pool = new Pool({
   connectionString: databaseUrl,
   options: "-c timezone=Asia/Jakarta",
+  max: 1,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 30000,
   ssl: (databaseUrl.includes('localhost') || databaseUrl.includes('127.0.0.1') || databaseUrl.includes('sslmode=disable'))
     ? false
     : { rejectUnauthorized: false }
