@@ -1955,7 +1955,7 @@ function openProductImageModal(product, onDone) {
         </div>
         <div class="modal-footer">
           ${product.image_path ? `<button class="btn btn-danger" type="button" id="img-del-btn">Hapus Foto</button>` : ''}
-          <button class="btn btn-primary" type="submit">Upload via Multer</button>
+          <button class="btn btn-primary" type="submit">Upload</button>
         </div>
       </form>
     </div>
