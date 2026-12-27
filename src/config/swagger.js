@@ -12,7 +12,7 @@ const access = {
 const errors = {
   400: 'Input, format atau aturan bisnis tidak valid.',
   401: 'Kredensial atau token tidak ada, tidak valid atau kedaluwarsa.',
-  403: 'Hak akses tidak cukup atau member tidak berhak check-in.',
+  403: 'Peran atau status akun tidak memenuhi syarat akses.',
   404: 'Data tidak ditemukan.',
   409: 'Data duplikat, konflik status, periode bertumpuk atau harga berubah.',
   413: 'Ukuran JSON melebihi batas server.',
@@ -36,7 +36,7 @@ const idParam = { name: 'id', in: 'path', required: true, schema: uuid, descript
 function operation(method, path, tag, summary, result, options = {}) {
   const {
     role = 'admin', body, query = {}, status = 200, extraErrors = [], description = '',
-    media = 'application/json', paged = false
+    media = 'application/json', paged = false, examples, errorDescriptions = {}
   } = options;
   const parameters = Object.entries(query).map(([name, schema]) => ({ name, in: 'query', schema }));
   if (path.includes('{id}')) parameters.unshift(idParam);
@@ -55,7 +55,7 @@ function operation(method, path, tag, summary, result, options = {}) {
   if (!['public', 'user'].includes(role)) failures.add(403);
   if (path.includes('{id}')) failures.add(404);
   for (const code of failures) {
-    responses[code] = { description: errors[code], content: json(ref('ErrorResponse')) };
+    responses[code] = { description: errorDescriptions[code] ?? errors[code], content: json(ref('ErrorResponse')) };
   }
   paths[path] ??= {};
   paths[path][method] = {
@@ -63,18 +63,25 @@ function operation(method, path, tag, summary, result, options = {}) {
     tags: [tag], summary, description: ['Akses: ' + access[role] + '.', description].filter(Boolean).join('\n\n'),
     security: role === 'public' ? [] : [{ BearerAuth: [] }],
     parameters,
-    ...(body ? { requestBody: { required: true, content: { [media]: { schema: ref(body) } } } } : {}),
+    ...(body ? { requestBody: { required: true, content: {
+      [media]: { schema: ref(body), ...(examples ? { examples } : {}) }
+    } } } : {}),
     responses
   };
 }
 
 operation('get', '/health', 'System', 'Periksa koneksi PostgreSQL melalui Sequelize', 'Health', { role: 'public' });
 operation('get', '/chat/access', 'Ayo AI', 'Cek ketersediaan chat untuk akun sendiri', 'ChatAccess', {
-  role: 'member', description: 'active bernilai false jika belum dibayar, belum mulai, sudah berakhir, atau dibatalkan.'
+  role: 'member', description: 'active memerlukan membership aktif dengan pembayaran terkonfirmasi. Day Pass tidak membuka chat. ai_available menunjukkan kunci Gemini terpasang untuk akun yang berhak, tanpa menguji kuota atau koneksi.'
 });
 operation('post', '/chat', 'Ayo AI', 'Tanyakan tentang gym atau penggunaan AyoFitness', 'ChatAnswer', {
   role: 'paidMember', body: 'ChatRequest', extraErrors: [429],
-  description: 'Akses diperiksa ulang setiap pesan menurut tanggal WIB. Maksimal 12 permintaan per menit per akun per proses. Mode lokal tersedia tanpa kunci API. Kirim hanya percakapan yang boleh dibagikan.'
+  description: 'Hak akses diperiksa setiap pesan. Batas 800 karakter per pertanyaan dan 12 permintaan per menit per akun per proses. Pesan dan hingga tiga pasang pesan sebelumnya dapat dikirim ke Gemini. Pertanyaan masa aktif dijawab secara lokal. Jangan kirim data pribadi.',
+  examples: {
+    gym: { summary: 'Latihan pemula', value: { message: 'Bagaimana memulai latihan gym untuk pemula?' } },
+    membership: { summary: 'Masa aktif milik sendiri', value: { message: 'Kapan membership saya berakhir?' } }
+  },
+  errorDescriptions: { 403: 'Hanya member dengan membership aktif dan terbayar yang dapat mengirim pesan.' }
 });
 
 const auth = (path, summary, body, result, extraErrors = [], status = 200) =>
@@ -139,7 +146,10 @@ operation('get', '/subscriptions', 'Subscriptions', 'Cari periode membership', '
   query: { ...search, status: effectiveStatus, user_id: uuid, plan_id: uuid }, paged: true,
   description: 'Filter status memakai status efektif pada tanggal hari ini.'
 });
-operation('get', '/subscriptions/me', 'Subscriptions', 'Semua periode membership sendiri', array(ref('MemberSubscription')), { role: 'user' });
+operation('get', '/subscriptions/me', 'Subscriptions', 'Riwayat membership dan harga saat aktivasi', array(ref('MemberSubscription')), {
+  role: 'user',
+  description: 'Gunakan price_snapshot. Jika kosong, gunakan legacy_payment_amount dari pembayaran terkonfirmasi untuk member, paket, dan periode yang sama. Jika keduanya null, harga tidak tercatat. Day Pass tidak membuat periode membership.'
+});
 operation('post', '/subscriptions', 'Subscriptions', 'Buat membership beserta pembayaran', 'SubscriptionWithPayment', {
   status: 201, body: 'SubscriptionCreateRequest', extraErrors: [404, 409],
   description: 'Jika tanggal mulai tidak diberikan, server memilih hari ini atau sehari setelah periode terakhir. Tanggal akhir dihitung dari durasi paket. ' + recurringPayment
@@ -159,24 +169,43 @@ operation('post', '/membership-payments', payments, 'Catat pembayaran membership
   description: 'Hanya untuk membership aktif dengan snapshot harga dan tanpa pembayaran sebelumnya. ' + recurringPayment
 });
 operation('get', '/membership-payments/revenue', payments, 'Ringkasan pendapatan membership', 'Revenue', {
-  query: { ...period, payment_method: paymentMethod }
+  query: { ...period, payment_method: paymentMethod },
+  description: 'Termasuk Day Pass terkonfirmasi. Gunakan payment_method untuk menyaring cash atau qris.'
 });
 operation('get', '/membership-payments/{id}', payments, 'Detail pembayaran membership', 'PaymentDetail');
 operation('delete', '/membership-payments/{id}', payments, 'Batalkan pembayaran membership', 'Payment', {
   body: 'PaymentCancelRequest', extraErrors: [409], description: 'Kirim alasan pada body JSON. Riwayat pembayaran tetap tersimpan.'
 });
 
-operation('post', '/day-passes', 'Day Pass', 'Catat day pass Rp25.000 untuk member yang ada', 'DayPass', {
+const sampleMember = '11111111-1111-4111-8111-111111111111';
+operation('post', '/day-passes', 'Day Pass', 'Jual Day Pass Rp25.000 untuk hari ini', 'DayPass', {
   body: 'DayPassCreateRequest', status: 201, extraErrors: [404, 409],
-  description: 'Harga tetap di server. Satu day pass terkonfirmasi per member per hari (Asia/Jakarta). Ditolak jika membership berbayar masih aktif hari ini. Tidak membuat subscription. ' + recurringPayment
+  description: 'Gunakan UUID member aktif dari GET /members. Server menetapkan nominal dan tanggal WIB. Setelah pembayaran, gunakan POST /attendance/check-in/manual secara terpisah. Day Pass tidak membuat membership dan tidak mengaktifkan QR atau Ayo AI. ' + recurringPayment,
+  examples: {
+    cash: { summary: 'Pembayaran tunai', value: { member_id: sampleMember, payment_method: 'cash' } },
+    qris: { summary: 'QRIS sudah diterima', value: { member_id: sampleMember, payment_method: 'qris', payment_confirmed: true } }
+  },
+  errorDescriptions: {
+    400: 'Kolom tidak valid atau QRIS belum dikonfirmasi. Jangan kirim tanggal maupun harga.',
+    403: 'Pengguna bukan admin atau akun member tidak aktif.',
+    404: 'UUID member tidak ditemukan.',
+    409: 'Member sudah memiliki membership berbayar aktif atau Day Pass terkonfirmasi hari ini.'
+  }
 });
 
 operation('get', '/attendance/check-in/members', 'Attendance', 'Cari member untuk check-in manual', 'EligibleMember', {
-  query: search, paged: true, description: 'Periksa can_check_in sebelum mencatat kehadiran.'
+  query: search, paged: true,
+  description: 'Daftar mencakup membership aktif terbayar dan Day Pass terkonfirmasi hari ini. Cari dengan nama, kode, email, telepon atau UUID. Periksa can_check_in karena pemegang Day Pass dapat memiliki membership_status inactive.'
 });
 for (const [suffix, label, body] of [['', 'QR', 'CheckInRequest'], ['/manual', 'manual', 'ManualCheckInRequest']]) {
+  const manual = suffix === '/manual';
   operation('post', '/attendance/check-in' + suffix, 'Attendance', 'Check-in ' + label, 'CheckIn', {
-    body, status: 201, extraErrors: [404, 409], description: 'Satu kali per member per hari di zona Asia/Jakarta. Membership harus aktif dan sudah dibayar.'
+    body, status: 201, extraErrors: [404, 409],
+    description: (manual
+      ? 'Kirim member_id dari GET /attendance/check-in/members. Berlaku untuk membership aktif terbayar atau Day Pass terkonfirmasi hari ini.'
+      : 'Kirim token_value dari kartu digital. Memerlukan membership aktif terbayar dan QR yang masih berlaku. Day Pass hanya mendukung check-in manual.') +
+      ' Batas satu check-in per member per hari WIB berlaku untuk kedua metode.',
+    errorDescriptions: { 409: 'Member sudah check-in hari ini melalui QR atau secara manual.' }
   });
 }
 operation('get', '/attendance', 'Attendance', 'Cari riwayat kehadiran', 'Attendance', {
@@ -215,9 +244,11 @@ export const swaggerSpec = {
   openapi: '3.1.0',
   info: {
     title: 'AyoFitness REST API', version: '2.0.0',
-    description: 'Gunakan POST /auth/login, salin data.accessToken, lalu pilih **Authorize** dan tempel token tanpa awalan Bearer. ' +
-      'Untuk memperbarui sesi, kirim data.refreshToken ke POST /auth/refresh. Gunakan UUID asli dari hasil GET saat mencoba operasi per data. ' +
-      'Tanggal menggunakan YYYY-MM-DD dan zona waktu gym Asia/Jakarta.'
+    description: '1. Jalankan **POST /auth/login** dan salin `data.accessToken`.\n' +
+      '2. Klik **Authorize**, tempel token tanpa awalan Bearer, lalu cek peran di **GET /auth/me**.\n' +
+      '3. Ganti UUID contoh dengan ID dari hasil GET. Gunakan akun uji untuk operasi yang mengubah data.\n' +
+      '4. Perbarui sesi melalui **POST /auth/refresh** dan gunakan pasangan token terbaru.\n\n' +
+      'Tanggal menggunakan YYYY-MM-DD dalam zona Asia/Jakarta. Nominal dalam rupiah. [Unduh OpenAPI JSON](/api-docs.json).'
   },
   servers: [{ url: '/', description: 'Server saat ini' }, { url: 'http://localhost:3000', description: 'Development lokal' }],
   tags: ['System', 'Auth', 'Members', 'Membership Plans', 'Subscriptions', 'Membership Payments', 'Day Pass', 'Attendance',

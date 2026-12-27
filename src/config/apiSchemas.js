@@ -93,12 +93,18 @@ export const schemas = {
   }),
   Pagination: object({ page: positive, limit: { ...positive, maximum: 100 }, total: { ...integer, minimum: 0 } }),
   Health: object({ status: choices('ok'), orm: choices('sequelize'), docs: { ...text, example: '/api-docs' } }),
-  ChatAccess: object({ active: bool, ai_available: bool }),
+  ChatAccess: object({
+    active: { ...bool, description: 'Akun memiliki membership aktif yang telah dibayar.' },
+    ai_available: { ...bool, description: 'Akses chat aktif dan kunci Gemini tersedia di server.' }
+  }),
   ChatRequest: input({
     message: { ...string(1, 800), example: 'Bagaimana cara check-in dengan QR?' },
-    history: { ...array(input({ question: string(1, 800), answer: string(1, 2000) })), maxItems: 3 }
+    history: { ...array(input({ question: string(1, 800), answer: string(1, 2000) })), maxItems: 3, default: [] }
   }, ['message']),
-  ChatAnswer: object({ answer: string(1, 2000), mode: choices('local', 'gemini') }),
+  ChatAnswer: object({
+    answer: string(1, 2000),
+    mode: { ...choices('local', 'gemini'), description: 'Sumber jawaban aktual. Panduan lokal juga dipakai jika Gemini tidak merespons.' }
+  }),
   RegisterRequest: input({
     name: { ...name, maxLength: 50, description: 'Nama tanpa angka.' },
     email: { ...email, maxLength: 254 },
@@ -137,7 +143,7 @@ export const schemas = {
   SubscriptionUpdateRequest: update({ start_date: date, end_date: date, status: subscriptionStatus }),
   Subscription: object({
     ...subscription, user_id: uuid, plan_id: uuid, created_by: uuid, ...timestamps,
-    price_snapshot: { ...nullable(money), description: 'Harga paket saat aktivasi. Dapat kosong pada periode lama.' },
+    price_snapshot: { ...nullable(money), description: 'Harga saat aktivasi dalam rupiah. Dapat kosong pada periode lama.', example: '150000.00' },
     member_code: nullable(text), member_email: email, plan_duration_days: positive, created_by_name: text
   }),
   MemberSubscription: { allOf: [ref('Subscription'), object({
@@ -147,25 +153,35 @@ export const schemas = {
   SubscriptionCancellation: object({ id: uuid, deletion: choices('soft') }),
   PaymentCreateRequest: paymentInput({ subscription_id: uuid, ...paymentFields }, ['subscription_id', 'payment_method']),
   PaymentCancelRequest: input({ reason: { ...text, minLength: 1, example: 'Pencatatan ganda' } }),
-  DayPassCreateRequest: paymentInput({ member_id: uuid, ...paymentFields }, ['member_id', 'payment_method']),
+  DayPassCreateRequest: paymentInput({
+    member_id: { ...uuid, description: 'UUID akun member aktif dari GET /members.' }, ...paymentFields
+  }, ['member_id', 'payment_method']),
   DayPass: object({
-    id: uuid, member_id: uuid, day: date, amount: money, payment_method: paymentMethod,
-    transaction_code: text, status: transactionStatus, recorded_by: uuid, ...timestamps
+    id: uuid, member_id: uuid,
+    day: { ...instant, description: 'Hari akses ditentukan menurut WIB. Driver PostgreSQL mengirim tanggal sebagai timestamp ISO.', example: '2026-12-27T17:00:00.000Z' },
+    amount: { ...money, description: 'Tarif tetap yang ditentukan server dalam rupiah.', example: '25000.00' },
+    payment_method: paymentMethod,
+    transaction_code: { ...text, example: 'DPY/20261228/123456' },
+    status: choices('confirmed'), recorded_by: uuid, ...timestamps
   }),
   Payment: object(payment),
   PaymentDetail: object({
     ...payment, member_name: text, member_email: email, plan_name: text, plan_duration_days: positive, recorded_by_name: text
   }),
   CheckInRequest: input({ token_value: { ...string(32, 32), description: 'Nilai QR member, berbeda dari JWT login.' } }),
-  ManualCheckInRequest: input({ member_id: uuid }),
+  ManualCheckInRequest: input({ member_id: { ...uuid, description: 'Gunakan id dari daftar calon check-in manual.' } }),
   AttendanceUpdateRequest: update({ check_in_at: { ...instant, description: 'Waktu UTC berakhiran Z.' }, status: attendance.status }),
   EligibleMember: object({
     id: uuid, member_code: nullable(text), name: text, is_active: bool, membership_status: effectiveStatus,
-    plan_name: text, end_date: date, checked_in_today: bool, can_check_in: bool
+    plan_name: { ...text, description: 'Nama paket atau Day Pass.' }, end_date: date, checked_in_today: bool,
+    can_check_in: { ...bool, description: 'Izin check-in manual saat daftar dimuat. Server memeriksa kembali saat check-in.' }
   }),
   CheckIn: object({
     ...attendance, member: object({ id: uuid, name: text, member_code: nullable(text), email }),
-    membership: object({ plan: text, end_date: date, effective_status: effectiveStatus })
+    membership: object({
+      plan: text, end_date: date,
+      effective_status: { ...effectiveStatus, description: 'Untuk Day Pass, status membership tetap inactive meski check-in manual berhasil.' }
+    })
   }),
   Attendance: object({
     ...attendance, updated_by: nullable(uuid), member_name: text, member_email: email,
