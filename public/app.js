@@ -229,7 +229,7 @@ async function refreshSession() {
   return refreshPromise;
 }
 
-const API_MAX_CONCURRENT = 3;
+const API_MAX_CONCURRENT = 1;
 let apiInFlight = 0;
 const apiQueue = [];
 async function apiAcquire() {
