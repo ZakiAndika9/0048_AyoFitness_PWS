@@ -229,17 +229,37 @@ async function refreshSession() {
   return refreshPromise;
 }
 
+const API_MAX_CONCURRENT = 3;
+let apiInFlight = 0;
+const apiQueue = [];
+async function apiAcquire() {
+  if (apiInFlight < API_MAX_CONCURRENT) { apiInFlight++; return; }
+  await new Promise(resolve => apiQueue.push(resolve));
+  apiInFlight++;
+}
+function apiRelease() {
+  apiInFlight--;
+  const next = apiQueue.shift();
+  if (next) next();
+}
+
 async function api(path, opts = {}, retry = true) {
   const headers = { ...(opts.headers || {}) };
   if (!(opts.body instanceof FormData) && opts.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
   if (state.accessToken) headers.Authorization = `Bearer ${state.accessToken}`;
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...opts,
-    headers,
-    body: opts.body instanceof FormData ? opts.body : (opts.body !== undefined ? JSON.stringify(opts.body) : undefined)
-  });
+  await apiAcquire();
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...opts,
+      headers,
+      body: opts.body instanceof FormData ? opts.body : (opts.body !== undefined ? JSON.stringify(opts.body) : undefined)
+    });
+  } finally {
+    apiRelease();
+  }
 
   if (res.status === 401 && retry && !path.startsWith('/auth/login') && !path.startsWith('/auth/refresh')) {
     const previousToken = state.accessToken;
