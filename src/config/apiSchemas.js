@@ -137,12 +137,21 @@ export const schemas = {
   SubscriptionUpdateRequest: update({ start_date: date, end_date: date, status: subscriptionStatus }),
   Subscription: object({
     ...subscription, user_id: uuid, plan_id: uuid, created_by: uuid, ...timestamps,
+    price_snapshot: { ...nullable(money), description: 'Harga paket saat aktivasi. Dapat kosong pada periode lama.' },
     member_code: nullable(text), member_email: email, plan_duration_days: positive, created_by_name: text
   }),
+  MemberSubscription: { allOf: [ref('Subscription'), object({
+    legacy_payment_amount: { ...nullable(money), description: 'Nominal pembayaran terkonfirmasi jika harga saat aktivasi tidak tercatat.' }
+  })] },
   SubscriptionWithPayment: { allOf: [ref('Subscription'), object({ payment: ref('Payment') })] },
   SubscriptionCancellation: object({ id: uuid, deletion: choices('soft') }),
   PaymentCreateRequest: paymentInput({ subscription_id: uuid, ...paymentFields }, ['subscription_id', 'payment_method']),
   PaymentCancelRequest: input({ reason: { ...text, minLength: 1, example: 'Pencatatan ganda' } }),
+  DayPassCreateRequest: paymentInput({ member_id: uuid, ...paymentFields }, ['member_id', 'payment_method']),
+  DayPass: object({
+    id: uuid, member_id: uuid, day: date, amount: money, payment_method: paymentMethod,
+    transaction_code: text, status: transactionStatus, recorded_by: uuid, ...timestamps
+  }),
   Payment: object(payment),
   PaymentDetail: object({
     ...payment, member_name: text, member_email: email, plan_name: text, plan_duration_days: positive, recorded_by_name: text

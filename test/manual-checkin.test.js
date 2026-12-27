@@ -33,6 +33,11 @@ const userStep = (row = member) => ({ sql: /FROM users WHERE.*FOR UPDATE/, rows:
 const membershipStep = (rows = [{ plan_name: 'Monthly', end_date: '2026-12-01', effective_status: 'active' }]) => ({
   sql: /FROM subscriptions/, rows, check(v, sql) { assert.deepEqual(v, [id]); assert.match(sql, /Asia\/Jakarta/); assert.doesNotMatch(sql, /CURRENT_DATE/); assert.match(sql, /LIMIT 1 FOR SHARE OF s\s*$/); assert.match(sql, /s.status = 'active' AND/); assertPaidActiveMembership(sql); }
 });
+const dayPassStep = (rows = []) => ({
+  sql: /FROM day_pass_payments dp/, rows, check(v, sql) {
+    assert.deepEqual(v, [id]); assert.match(sql, /Asia\/Jakarta/); assert.match(sql, /dp.status = 'confirmed'/);
+  }
+});
 const duplicateStep = (rows = []) => ({ sql: /SELECT id FROM attendance/, rows, check(v, sql) { assert.match(sql, /Asia\/Jakarta/); } });
 for (const method of ['MANUAL', 'QR']) {
   test(`${method} check-in locks user first and records method/admin/Jakarta date`, async t => {
@@ -50,11 +55,27 @@ for (const method of ['MANUAL', 'QR']) {
     assert.equal(calls.at(-2), 'COMMIT'); assert.equal(calls.at(-1), 'RELEASE');
   });
 }
+test('manual accepts confirmed day pass today with inactive card status', async t => {
+  const calls = mockClient(t, [begin, userStep(), membershipStep([]),
+    dayPassStep([{ id: null, end_date: '2026-11-25', plan_name: 'Day Pass', effective_status: 'inactive' }]),
+    duplicateStep(), { sql: /INSERT INTO attendance/, rows: [{ id: 'attendance', method: 'MANUAL', recorded_by: 'admin' }] }, commit]);
+  const result = await service.manualCheckIn(id, 'admin');
+  assert.equal(result.membership.plan, 'Day Pass');
+  assert.equal(result.membership.effective_status, 'inactive');
+  assert.equal(result.membership.end_date, '2026-11-25');
+  assert.equal(calls.at(-2), 'COMMIT');
+});
+test('QR rejects day pass only even when membership query is empty', async t => {
+  const calls = mockClient(t, [begin, { sql: /SELECT created_by FROM qr_tokens/, rows: [{ created_by: id }] }, userStep(),
+    { sql: /FROM qr_tokens.*created_by[\s\S]*FOR UPDATE/, rows: [{ id: 'token' }] }, membershipStep([]), rollback]);
+  await assert.rejects(service.checkIn('q'.repeat(32), 'admin'), { status: 403 });
+  assert.ok(!calls.some(sql => /day_pass_payments/.test(sql)));
+});
 test('manual rejects missing member, inactive account, inactive period and duplicate', async t => {
   for (const scenario of [
     { steps: [userStep(null)], status: 404 },
     { steps: [userStep({ ...member, is_active: false })], status: 403 },
-    { steps: [userStep(), membershipStep([])], status: 403 },
+    { steps: [userStep(), membershipStep([]), dayPassStep([])], status: 403 },
     { steps: [userStep(), membershipStep(), duplicateStep([{ id: 'existing' }])], status: 409 }
   ]) {
     await t.test(`status ${scenario.status}`, async child => {
@@ -82,8 +103,9 @@ test('member search only includes paid active memberships and derives attendance
   assert.equal(result.items[0].can_check_in, false); assert.equal(result.pagination.total, 1);
   for (const { sql } of calls) {
     assertPaidActiveMembership(sql);
-    assert.match(sql, /u.role = 'member' AND u.is_active = TRUE AND EXISTS/);
+    assert.match(sql, /u.role = 'member' AND u.is_active = TRUE AND \(/);
     assert.match(sql, /WHERE s.user_id = u.id AND/);
+    assert.match(sql, /FROM day_pass_payments dp/);
   }
   // Count and page use identical candidate restrictions; lateral details must also be paid.
   assert.equal(calls[1].sql.split("mp.status = 'confirmed'").length - 1, 2);
@@ -131,7 +153,7 @@ test('real HTTP routes enforce authentication, admin authorization and strict in
 });
 test('real HTTP manual and QR routes reject membership no longer eligible at locked read', async t => {
   const { errorHandler } = await import('../src/middleware/errorHandler.js');
-  const steps = [begin, userStep(), membershipStep([]), rollback,
+  const steps = [begin, userStep(), membershipStep([]), dayPassStep([]), rollback,
     begin, { sql: /SELECT created_by FROM qr_tokens/, rows: [{ created_by: id }] }, userStep(),
     { sql: /FROM qr_tokens.*created_by[\s\S]*FOR UPDATE/, rows: [{ id: 'token' }] }, membershipStep([]), rollback];
   mockClient(t, steps);

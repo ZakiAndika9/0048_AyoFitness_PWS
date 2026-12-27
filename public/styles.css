@@ -1829,6 +1829,11 @@ input[type="checkbox"] {
   border-color: #86EFAC;
 }
 .btn-sm { padding: 6.5px 11.5px; font-size: var(--type-small); border-radius: 9px; }
+.btn-edit {
+  font-family: var(--font-display);
+  font-weight: 650;
+  letter-spacing: .04em;
+}
 .btn-danger-solid {
   background: var(--red);
   color: #fff;
@@ -2996,7 +3001,8 @@ body:has(.app-shell) .btn-success {
   .app-shell .content > * { animation: none; }
 }
 
-.app-shell .card:has(.cs-wrap.open) { position: relative; z-index: 3; }
+/* Let layout rules such as the sticky POS cart keep their own positioning. */
+.app-shell .card:where(:has(.cs-wrap.open)) { position: relative; z-index: 3; }
 .app-shell .cs-menu { border-color: var(--border); }
 
 .desktop-date, .topbar .user-chip { display: none; }

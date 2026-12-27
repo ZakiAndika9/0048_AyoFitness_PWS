@@ -65,14 +65,17 @@ test('membership revenue excludes previously cancelled subscriptions in totals a
   const calls = [];
   t.mock.method(pool, 'query', async sql => {
     calls.push(sql);
+    if (/day_pass_payments/.test(sql)) {
+      return { rows: /GROUP BY/.test(sql) ? [] : [{ total_transaksi: 0, total_pendapatan: '0' }] };
+    }
     assert.match(sql, /mp.status = 'confirmed' AND EXISTS/);
     assert.match(sql, /subscription.id = mp.subscription_id AND subscription.status <> 'cancelled'/);
     assert.match(sql, /SUM\(amount\)/);
     return { rows: [{ total_transaksi: 1, total_pendapatan: '150000.00' }] };
   });
   const result = await reports.membershipRevenueReport({});
-  assert.equal(result.total_pendapatan, '150000.00');
-  assert.equal(calls.length, 2);
+  assert.equal(result.total_pendapatan, 150000);
+  assert.equal(calls.length, 4);
 });
 test('payment history exposes old cancelled memberships as cancelled without fabricating payments', async t => {
   t.mock.method(sequelize, 'query', async sql => {

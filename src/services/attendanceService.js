@@ -14,6 +14,7 @@ const attendanceOptions = {
     association, attributes: [], required: association !== 'updater'
   }))
 };
+
 function error(message, status) { const result = new Error(message); result.status = status; return result; }
 
 export async function checkIn(tokenValue, recordedBy) {
@@ -28,18 +29,20 @@ async function recordCheckIn({ tokenValue, memberId, recordedBy, method }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    // Resolve QR owner without locking token first. Both paths lock user before token.
+
     if (method === 'QR') {
       const owner = await client.query('SELECT created_by FROM qr_tokens WHERE token_value = $1', [tokenValue]);
       if (!owner.rows[0]) throw error('Token QR tidak valid atau sudah dicabut.', 404);
       memberId = owner.rows[0].created_by;
     }
+
     const users = await client.query(
       `SELECT id AS user_id, member_code, full_name, email, is_active FROM users WHERE id = $1 AND role = 'member' FOR UPDATE`, [memberId]
     );
     const member = users.rows[0];
     if (!member) throw error('Member tidak ditemukan.', 404);
     if (!member.is_active) throw error('Akun member tidak aktif. Check-in ditolak.', 403);
+
     if (method === 'QR') {
       const token = await client.query(
         `SELECT id FROM qr_tokens WHERE token_value = $1 AND created_by = $2
@@ -47,17 +50,66 @@ async function recordCheckIn({ tokenValue, memberId, recordedBy, method }) {
       );
       if (!token.rows[0]) throw error('Token QR tidak valid atau sudah dicabut.', 404);
     }
-    const membership = await client.query(
-      `SELECT s.id, to_char(s.end_date, 'YYYY-MM-DD') AS end_date, p.name AS plan_name,
-       CASE WHEN s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date THEN 'active'
-            WHEN ${TODAY} > s.end_date THEN 'expired' ELSE 'inactive' END AS effective_status
-       FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
-       WHERE s.user_id = $1 AND ${PAID_ACTIVE_MEMBERSHIP}
-       ORDER BY s.end_date DESC LIMIT 1 FOR SHARE OF s`, [member.user_id]
+
+    // membershipRow: membership paid active OR day-pass confirmed (MANUAL only)
+    let membershipRow;
+    if (method === 'QR') {
+      const membership = await client.query(
+        `SELECT s.id,
+                to_char(s.end_date, 'YYYY-MM-DD') AS end_date,
+                p.name AS plan_name,
+                CASE
+                  WHEN s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date THEN 'active'
+                  WHEN ${TODAY} > s.end_date THEN 'expired'
+                  ELSE 'inactive'
+                END AS effective_status
+         FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
+         WHERE s.user_id = $1 AND ${PAID_ACTIVE_MEMBERSHIP}
+         ORDER BY s.end_date DESC LIMIT 1 FOR SHARE OF s`, [member.user_id]
+      );
+      membershipRow = membership.rows[0];
+      if (!membershipRow) throw error('Membership tidak aktif. Check-in ditolak.', 403);
+    } else {
+      // MANUAL
+      const membership = await client.query(
+        `SELECT s.id,
+                to_char(s.end_date, 'YYYY-MM-DD') AS end_date,
+                p.name AS plan_name,
+                CASE
+                  WHEN s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date THEN 'active'
+                  WHEN ${TODAY} > s.end_date THEN 'expired'
+                  ELSE 'inactive'
+                END AS effective_status
+         FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
+         WHERE s.user_id = $1 AND ${PAID_ACTIVE_MEMBERSHIP}
+         ORDER BY s.end_date DESC LIMIT 1 FOR SHARE OF s`, [member.user_id]
+      );
+      membershipRow = membership.rows[0];
+
+      if (!membershipRow) {
+        const dayPass = await client.query(
+          `SELECT
+             NULL::uuid AS id,
+             to_char(dp.day, 'YYYY-MM-DD') AS end_date,
+             'Day Pass' AS plan_name,
+             'inactive' AS effective_status
+           FROM day_pass_payments dp
+           WHERE dp.member_id = $1
+             AND dp.day = ${TODAY}
+             AND dp.status = 'confirmed'
+           LIMIT 1`, [member.user_id]
+        );
+        membershipRow = dayPass.rows[0];
+        if (!membershipRow) throw error('Membership tidak aktif. Check-in ditolak.', 403);
+      }
+    }
+
+    const duplicate = await client.query(
+      `SELECT id FROM attendance WHERE user_id = $1 AND attendance_date = ${TODAY}`,
+      [member.user_id]
     );
-    if (!membership.rows[0]) throw error('Membership tidak aktif. Check-in ditolak.', 403);
-    const duplicate = await client.query(`SELECT id FROM attendance WHERE user_id = $1 AND attendance_date = ${TODAY}`,  [member.user_id]);
     if (duplicate.rows[0]) throw error('Member ini sudah check-in hari ini.', 409);
+
     const inserted = await client.query(
       `INSERT INTO attendance (user_id, check_in_at, attendance_date, status, recorded_by, method)
        VALUES ($1, now(), ${TODAY}, 'present', $2, $3)
@@ -65,45 +117,88 @@ async function recordCheckIn({ tokenValue, memberId, recordedBy, method }) {
                  status, method, recorded_by, created_at, updated_at`,
       [member.user_id, recordedBy, method]
     );
+
     await client.query('COMMIT');
-    return { ...inserted.rows[0], member: { id: member.user_id, name: member.full_name, member_code: member.member_code, email: member.email }, membership: { plan: membership.rows[0].plan_name, end_date: membership.rows[0].end_date, effective_status: membership.rows[0].effective_status } };
-  } catch (caught) { await client.query('ROLLBACK'); if (caught.code === '23505') throw error('Member ini sudah check-in hari ini.', 409); throw caught; } finally { client.release(); }
+    return {
+      ...inserted.rows[0],
+      member: { id: member.user_id, name: member.full_name, member_code: member.member_code, email: member.email },
+      membership: {
+        plan: membershipRow.plan_name,
+        end_date: membershipRow.end_date,
+        effective_status: membershipRow.effective_status
+      }
+    };
+  } catch (caught) {
+    await client.query('ROLLBACK');
+    if (caught.code === '23505') throw error('Member ini sudah check-in hari ini.', 409);
+    throw caught;
+  } finally {
+    client.release();
+  }
 }
 
 export async function listCheckInMembers(filters) {
   const values = [];
-  let where = `u.role = 'member' AND u.is_active = TRUE AND EXISTS (
-    SELECT 1 FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
-    WHERE s.user_id = u.id AND ${PAID_ACTIVE_MEMBERSHIP}
+  let where = `u.role = 'member' AND u.is_active = TRUE AND (
+    EXISTS (
+      SELECT 1 FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
+      WHERE s.user_id = u.id AND ${PAID_ACTIVE_MEMBERSHIP}
+    ) OR EXISTS (
+      SELECT 1 FROM day_pass_payments dp
+      WHERE dp.member_id = u.id
+        AND dp.day = ${TODAY}
+        AND dp.status = 'confirmed'
+    )
   )`;
+
   if (filters.q) {
-    // Search text literally, not as caller-supplied LIKE wildcards.
-    values.push(`%${filters.q.replace(/[\\%_]/g, '\\$&')}%`);
+    values.push(`%${filters.q.replace(/[\%_]/g, '\\$&')}%`);
     where += ` AND (u.full_name ILIKE $1 OR u.member_code ILIKE $1 OR u.email ILIKE $1 OR u.phone ILIKE $1 OR u.id::text ILIKE $1)`;
   }
+
   const count = await query(`SELECT COUNT(*)::int AS total FROM users u WHERE ${where}`, values);
   values.push(filters.limit, (filters.page - 1) * filters.limit);
+
   const result = await query(`
-    SELECT u.id, u.member_code, u.full_name AS name, u.is_active,
-           COALESCE(m.effective_status, 'inactive') AS membership_status,
-           m.plan_name, to_char(m.end_date, 'YYYY-MM-DD') AS end_date,
-           EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = u.id AND a.attendance_date = ${TODAY}) AS checked_in_today,
-           (u.is_active AND COALESCE(m.effective_status = 'active', FALSE)
-            AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = u.id AND a.attendance_date = ${TODAY})) AS can_check_in
-    FROM users u
-    LEFT JOIN LATERAL (
-      SELECT p.name AS plan_name, s.end_date,
-             CASE WHEN s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date THEN 'active'
-                  WHEN s.status = 'expired' OR (s.status = 'active' AND ${TODAY} > s.end_date) THEN 'expired'
-                  ELSE 'inactive' END AS effective_status
-      FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
-      WHERE s.user_id = u.id AND ${PAID_ACTIVE_MEMBERSHIP}
-      ORDER BY (s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date) DESC,
-               s.end_date DESC, s.created_at DESC, s.id
-      LIMIT 1
-    ) m ON TRUE
-    WHERE ${where}
-    ORDER BY lower(u.full_name), u.id LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+     SELECT u.id, u.member_code, u.full_name AS name, u.is_active,
+            COALESCE(m.effective_status, d.effective_status, 'inactive') AS membership_status,
+            COALESCE(m.plan_name, d.plan_name) AS plan_name,
+            COALESCE(to_char(m.end_date, 'YYYY-MM-DD'), to_char(d.end_date, 'YYYY-MM-DD')) AS end_date,
+            EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = u.id AND a.attendance_date = ${TODAY}) AS checked_in_today,
+            (
+              u.is_active AND (
+                COALESCE(m.effective_status = 'active', FALSE) OR d.has_day_pass
+              )
+              AND NOT EXISTS (SELECT 1 FROM attendance a WHERE a.user_id = u.id AND a.attendance_date = ${TODAY})
+            ) AS can_check_in
+     FROM users u
+     LEFT JOIN LATERAL (
+       SELECT p.name AS plan_name, s.end_date,
+              CASE
+                WHEN s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date THEN 'active'
+                WHEN s.status = 'expired' OR (s.status = 'active' AND ${TODAY} > s.end_date) THEN 'expired'
+                ELSE 'inactive'
+              END AS effective_status
+       FROM subscriptions s JOIN membership_plans p ON p.id = s.plan_id
+       WHERE s.user_id = u.id AND ${PAID_ACTIVE_MEMBERSHIP}
+       ORDER BY (s.status = 'active' AND ${TODAY} BETWEEN s.start_date AND s.end_date) DESC,
+                s.end_date DESC, s.created_at DESC, s.id
+       LIMIT 1
+     ) m ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT TRUE AS has_day_pass,
+              dp.day AS end_date,
+              'Day Pass' AS plan_name,
+              'inactive' AS effective_status
+       FROM day_pass_payments dp
+       WHERE dp.member_id = u.id
+         AND dp.day = ${TODAY}
+         AND dp.status = 'confirmed'
+       LIMIT 1
+     ) d ON TRUE
+     WHERE ${where}
+     ORDER BY lower(u.full_name), u.id LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+
   return { items: result.rows, pagination: { page: filters.page, limit: filters.limit, total: count.rows[0].total } };
 }
 

@@ -34,7 +34,7 @@ function creationSteps(paymentError) {
     { sql: /INSERT INTO subscriptions/, rows: [{ id: 'sub' }], check(v) { assert.equal(v[6], '150000.00'); } },
     { sql: /INSERT INTO membership_payments/, rows: [{ id: 'payment', amount: '150000.00' }], error: paymentError,
       check(v) { assert.equal(v[3], '150000.00'); assert.equal(v[4], 'cash'); } },
-    ...(paymentError ? [rollback] : [{ sql: /FROM subscriptions s/, rows: [{ id: 'sub' }] }, commit])];
+    ...(paymentError ? [rollback] : [{ sql: /s\.price_snapshot[\s\S]*FROM subscriptions s/, rows: [{ id: 'sub', price_snapshot: '150000.00' }] }, commit])];
 }
 test('all routes import without startup errors', async () => {
   for (const name of ['auth', 'attendance', 'categories', 'members', 'membershipPayments', 'plans', 'products', 'reports', 'sales', 'subscriptions']) {
@@ -44,6 +44,7 @@ test('all routes import without startup errors', async () => {
 test('subscription cash creation snapshots price and commits payment atomically', async (t) => {
   const calls = mockClient(t, creationSteps());
   const result = await subscriptions.createSubscription(data, 'admin');
+  assert.equal(result.price_snapshot, '150000.00');
   assert.equal(result.payment.id, 'payment'); assert.equal(calls.at(-2), 'COMMIT');
 });
 test('payment failure rolls back subscription; no success commit', async (t) => {
@@ -143,6 +144,7 @@ test('combined report uses Jakarta boundaries, confirmed only, daily and merged 
   const queries = [];
   t.mock.method(pool, 'query', async (sql, values) => {
     queries.push({ sql, values });
+    if (/FROM day_pass_payments dp/.test(sql)) return { rows: /GROUP BY/.test(sql) ? [] : [{ total_transaksi: 0, total_pendapatan: '0' }] };
     if (/COUNT\(\*\)::int AS total_transaksi, COALESCE/.test(sql)) return { rows: [{ total_transaksi: 1, total_pendapatan: '150000' }] };
     if (/jumlah_item_terjual/.test(sql)) return { rows: [{ jumlah_item_terjual: 2 }] };
     return { rows: [] };
@@ -151,6 +153,8 @@ test('combined report uses Jakarta boundaries, confirmed only, daily and merged 
   assert.equal(result.total_transaksi, 1); assert.equal(result.history.pagination.page, 2);
   for (const {sql} of queries) { assert.match(sql, /Asia\/Jakarta/); assert.ok(!sql.includes("'confirmed' WHERE")); }
   assert.match(queries.at(-1).sql, /UNION ALL/); assert.deepEqual(queries.at(-1).values, ['2026-11-25', '2026-11-25', 'membership', 'qris', 10, 10]);
+  assert.match(queries.at(-1).sql, /'Day Pass'::text, dp\.status FROM day_pass_payments dp/);
+  assert.match(queries.at(-1).sql, /dp\.status = 'confirmed'/);
 });
 test('subscription QRIS confirmed commits same atomic transaction', async (t) => {
   const steps = creationSteps();

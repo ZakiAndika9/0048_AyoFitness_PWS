@@ -139,7 +139,7 @@ operation('get', '/subscriptions', 'Subscriptions', 'Cari periode membership', '
   query: { ...search, status: effectiveStatus, user_id: uuid, plan_id: uuid }, paged: true,
   description: 'Filter status memakai status efektif pada tanggal hari ini.'
 });
-operation('get', '/subscriptions/me', 'Subscriptions', 'Semua periode membership sendiri', array(ref('Subscription')), { role: 'user' });
+operation('get', '/subscriptions/me', 'Subscriptions', 'Semua periode membership sendiri', array(ref('MemberSubscription')), { role: 'user' });
 operation('post', '/subscriptions', 'Subscriptions', 'Buat membership beserta pembayaran', 'SubscriptionWithPayment', {
   status: 201, body: 'SubscriptionCreateRequest', extraErrors: [404, 409],
   description: 'Jika tanggal mulai tidak diberikan, server memilih hari ini atau sehari setelah periode terakhir. Tanggal akhir dihitung dari durasi paket. ' + recurringPayment
@@ -164,6 +164,11 @@ operation('get', '/membership-payments/revenue', payments, 'Ringkasan pendapatan
 operation('get', '/membership-payments/{id}', payments, 'Detail pembayaran membership', 'PaymentDetail');
 operation('delete', '/membership-payments/{id}', payments, 'Batalkan pembayaran membership', 'Payment', {
   body: 'PaymentCancelRequest', extraErrors: [409], description: 'Kirim alasan pada body JSON. Riwayat pembayaran tetap tersimpan.'
+});
+
+operation('post', '/day-passes', 'Day Pass', 'Catat day pass Rp25.000 untuk member yang ada', 'DayPass', {
+  body: 'DayPassCreateRequest', status: 201, extraErrors: [404, 409],
+  description: 'Harga tetap di server. Satu day pass terkonfirmasi per member per hari (Asia/Jakarta). Ditolak jika membership berbayar masih aktif hari ini. Tidak membuat subscription. ' + recurringPayment
 });
 
 operation('get', '/attendance/check-in/members', 'Attendance', 'Cari member untuk check-in manual', 'EligibleMember', {
@@ -198,10 +203,12 @@ operation('get', '/reports/membership', 'Reports', 'Jumlah member dan riwayat pe
   query: period, description: 'Rentang tanggal menyaring riwayat pembuatan membership. Ringkasan status dihitung per member saat ini.'
 });
 operation('get', '/reports/revenue/sales', 'Reports', 'Pendapatan POS', 'SalesReport', { query: report });
-operation('get', '/reports/revenue/membership', 'Reports', 'Pendapatan membership', 'Revenue', { query: report });
+operation('get', '/reports/revenue/membership', 'Reports', 'Pendapatan membership', 'Revenue', {
+  query: report, description: 'Termasuk pembayaran membership terkonfirmasi dan day pass terkonfirmasi.'
+});
 operation('get', '/reports/revenue/combined', 'Reports', 'Pendapatan gabungan, grafik harian dan riwayat', 'CombinedRevenue', {
   query: { ...report, jenis: choices('semua', 'membership', 'pos'), ...pagination },
-  description: 'Hanya transaksi terkonfirmasi. Pagination berlaku pada history, bukan total atau grafik.'
+  description: 'Hanya transaksi terkonfirmasi. Day pass masuk sumber membership dengan deskripsi Day Pass. Pagination berlaku pada history, bukan total atau grafik.'
 });
 
 export const swaggerSpec = {
@@ -213,7 +220,7 @@ export const swaggerSpec = {
       'Tanggal menggunakan YYYY-MM-DD dan zona waktu gym Asia/Jakarta.'
   },
   servers: [{ url: '/', description: 'Server saat ini' }, { url: 'http://localhost:3000', description: 'Development lokal' }],
-  tags: ['System', 'Auth', 'Members', 'Membership Plans', 'Subscriptions', 'Membership Payments', 'Attendance',
+  tags: ['System', 'Auth', 'Members', 'Membership Plans', 'Subscriptions', 'Membership Payments', 'Day Pass', 'Attendance',
     'Categories', 'Products', 'Sales (POS)', 'Reports', 'Ayo AI'].map(name => ({ name })),
   components: {
     securitySchemes: { BearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },

@@ -1238,14 +1238,16 @@ async function renderMemberMembership(el) {
           <table>
             <thead><tr><th>Paket</th><th>Mulai</th><th>Berakhir</th><th>Harga</th><th>Status</th></tr></thead>
             <tbody>
-              ${subs.map(s => `
-                <tr>
+              ${subs.map(s => {
+                const price = s.price_snapshot ?? s.legacy_payment_amount;
+                return `<tr>
                   <td class="font-bold">${esc(s.plan_name || s.plan_id)}</td>
                   <td>${fmtDate(s.start_date)}</td>
                   <td>${fmtDate(s.end_date)}</td>
-                  <td>${s.price_snapshot != null ? fmtRupiah(s.price_snapshot) : '-'}</td>
+                  <td>${price == null ? 'Tidak tercatat' : fmtRupiah(price)}</td>
                   <td>${statusBadge(s.effective_status || s.status)}</td>
-                </tr>`).join('')}
+                </tr>`;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -1418,7 +1420,7 @@ function renderBarChart(series) {
 async function renderAdminManage(el) {
   const groups = [
     { id: 'members', title: 'Member', sub: 'Kelola akun dan data member', icon: ico('users'), bg: 'var(--orange-soft)', color: 'var(--orange)', tabs: ['members'] },
-    { id: 'subscriptions', title: 'Membership', sub: 'Keanggotaan, paket, dan riwayat', icon: ico('card'), bg: 'var(--purple-soft)', color: 'var(--purple)', tabs: ['subscriptions', 'plans', 'payments'] },
+    { id: 'subscriptions', title: 'Membership', sub: 'Keanggotaan, paket, dan riwayat', icon: ico('card'), bg: 'var(--purple-soft)', color: 'var(--purple)', tabs: ['subscriptions', 'plans', 'payments', 'daypass'] },
     { id: 'products', title: 'Kelola Produk', sub: 'Kelola produk dan kategori', icon: ico('box'), bg: 'var(--teal-soft)', color: 'var(--teal)', tabs: ['products', 'categories'] },
     { id: 'attendance', title: 'Kehadiran', sub: 'Riwayat dan koreksi check-in', icon: ico('calendar'), bg: 'var(--green-soft)', color: 'var(--green)', tabs: ['attendance'] }
   ];
@@ -1427,7 +1429,8 @@ async function renderAdminManage(el) {
     subscriptions: [
       { id: 'subscriptions', label: 'Data Membership' },
       { id: 'plans', label: 'Paket' },
-      { id: 'payments', label: 'Riwayat Pembayaran' }
+      { id: 'payments', label: 'Riwayat Pembayaran' },
+      { id: 'daypass', label: 'Day Pass' }
     ],
     products: [
       { id: 'products', label: 'Produk & Upload Foto' },
@@ -1465,6 +1468,7 @@ async function renderAdminManage(el) {
   if (state.manageTab === 'plans') return loadPlansTab(body);
   if (state.manageTab === 'subscriptions') return loadSubscriptionsTab(body);
   if (state.manageTab === 'payments') return loadMembershipPaymentsTab(body);
+  if (state.manageTab === 'daypass') return loadDayPassTab(body);
   if (state.manageTab === 'categories') return loadCategoriesTab(body);
   if (state.manageTab === 'products') return loadProductsTab(body);
   if (state.manageTab === 'attendance') return loadAttendanceTab(body);
@@ -1502,6 +1506,49 @@ async function loadMembershipPaymentsTab(body, q = '') {
   body.querySelector('#pay-search').oninput = (e) => { clearTimeout(t); t = setTimeout(() => loadMembershipPaymentsTab(body, e.target.value), 350); };
 }
 
+/* --- TAB: DAY PASS --- */
+async function loadDayPassTab(body) {
+  const res = await api('/members?limit=100');
+  const members = (res.data?.items || []).filter(m => m.is_active !== false);
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <div class="card-title">Jual Day Pass</div>
+          <div class="card-subtitle">Harga tetap ${fmtRupiah(25000)} per member per hari. Check-in hanya lewat manual, kartu member tetap nonaktif.</div>
+        </div>
+      </div>
+      <form id="dp-form">
+        <div class="form-group"><label class="form-label">Member</label>
+          <select class="form-select" name="member_id" required>
+            <option value="">-- Pilih Member --</option>
+            ${members.map(m => `<option value="${m.id}">${esc(m.name || m.full_name)} (${esc(m.member_code || m.email)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group"><label class="form-label">Metode Pembayaran</label>
+          <select class="form-select" name="payment_method" id="dp-pm">
+            <option value="cash">Tunai (Cash)</option>
+            <option value="qris">QRIS</option>
+          </select>
+        </div>
+        <button class="btn btn-primary" type="submit">Catat Day Pass (${fmtRupiah(25000)})</button>
+      </form>
+      <div id="dp-result" class="mt-3"></div>
+    </div>
+  `;
+  body.querySelector('#dp-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const payload = { member_id: fd.get('member_id'), payment_method: fd.get('payment_method') };
+    if (payload.payment_method === 'qris') payload.payment_confirmed = true;
+    try {
+      const r = await api('/day-passes', { method: 'POST', body: payload });
+      toast('Day pass berhasil dicatat.', 'success');
+      body.querySelector('#dp-result').innerHTML = `<div class="card" style="background:var(--green-soft);border-color:#A7F3D0"><b>Day pass aktif hari ini</b><div class="text-sm mt-2">${esc(r.data?.transaction_code || '')} · ${fmtRupiah(r.data?.amount || 25000)}</div></div>`;
+    } catch (err) { toast(err.message, 'error'); }
+  };
+}
+
 /* --- TAB: MEMBERS --- */
 async function loadMembersTab(body, q = '') {
   const res = await api(`/members?limit=50${q ? `&q=${encodeURIComponent(q)}` : ''}`);
@@ -1526,7 +1573,7 @@ async function loadMembersTab(body, q = '') {
                 <td>${statusBadge(m.is_active)}</td>
                 <td>
                   <div class="flex gap-2">
-                    <button class="btn btn-outline btn-sm" data-medit="${m.id}">Edit</button>
+                    <button class="btn btn-outline btn-sm btn-edit" data-medit="${m.id}">Edit</button>
                     <button class="btn btn-outline btn-sm" data-mqr="${m.id}" title="Regenerasi QR">Regen QR</button>
                     <button class="btn btn-outline btn-sm" data-mqrrev="${m.id}" title="Cabut QR">Cabut QR</button>
                     <button class="btn btn-danger btn-sm" data-mdel="${m.id}">Nonaktifkan</button>
@@ -1637,7 +1684,7 @@ async function loadPlansTab(body, q = '') {
                 <td>${statusBadge(p.is_active)}</td>
                 <td>
                   <div class="flex gap-2">
-                    <button class="btn btn-outline btn-sm" data-pedit="${p.id}">Edit</button>
+                    <button class="btn btn-outline btn-sm btn-edit" data-pedit="${p.id}">Edit</button>
                     <button class="btn btn-danger btn-sm" data-pdel="${p.id}">Hapus</button>
                   </div>
                 </td>
@@ -1811,7 +1858,7 @@ async function loadCategoriesTab(body, q = '') {
                 <td>${statusBadge(c.is_active)}</td>
                 <td>
                   <div class="flex gap-2">
-                    <button class="btn btn-outline btn-sm" data-cedit="${c.id}">Edit</button>
+                    <button class="btn btn-outline btn-sm btn-edit" data-cedit="${c.id}">Edit</button>
                     <button class="btn btn-danger btn-sm" data-cdel="${c.id}">Hapus</button>
                   </div>
                 </td>
@@ -1899,7 +1946,7 @@ async function loadProductsTab(body, q = '') {
                 <td>
                   <div class="flex gap-2">
                     <button class="btn btn-outline btn-sm" data-primg="${p.id}">${ico('camera')} Foto</button>
-                    <button class="btn btn-outline btn-sm" data-predit="${p.id}">Edit</button>
+                    <button class="btn btn-outline btn-sm btn-edit" data-predit="${p.id}">Edit</button>
                     <button class="btn btn-danger btn-sm" data-prdel="${p.id}">Hapus</button>
                   </div>
                 </td>

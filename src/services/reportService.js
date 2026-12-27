@@ -7,6 +7,7 @@ function dateFilters(column, methodColumn, from, to, paymentMethod) {
 }
 function dates(from, to, method) { return dateFilters('transaction_at', 'payment_method', from, to, method); }
 function mpDates(from, to, method) { return dateFilters('mp.created_at', 'mp.payment_method', from, to, method); }
+function dpDates(from, to, method) { return dateFilters('dp.created_at', 'dp.payment_method', from, to, method); }
 const MEMBERSHIP_REVENUE_ELIGIBLE = `mp.status = 'confirmed' AND EXISTS (
   SELECT 1 FROM subscriptions subscription
   WHERE subscription.id = mp.subscription_id AND subscription.status <> 'cancelled'
@@ -25,7 +26,21 @@ export async function membershipRevenueReport({ from, to, metode }) {
   const { values, where } = mpDates(from, to, metode);
   const summary = await query(`SELECT COUNT(*)::int AS total_transaksi, COALESCE(SUM(amount), 0) AS total_pendapatan FROM membership_payments mp WHERE ${MEMBERSHIP_REVENUE_ELIGIBLE}${where}`, values);
   const byMethod = await query(`SELECT payment_method, COUNT(*)::int AS total_transaksi, COALESCE(SUM(amount), 0) AS total_pendapatan FROM membership_payments mp WHERE ${MEMBERSHIP_REVENUE_ELIGIBLE}${where} GROUP BY payment_method`, values);
-  return { ...summary.rows[0], by_metode: byMethod.rows };
+  const dayPass = dpDates(from, to, metode);
+  const dayPassSummary = await query(`SELECT COUNT(*)::int AS total_transaksi, COALESCE(SUM(amount), 0) AS total_pendapatan FROM day_pass_payments dp WHERE dp.status = 'confirmed'${dayPass.where}`, dayPass.values);
+  const dayPassByMethod = await query(`SELECT payment_method, COUNT(*)::int AS total_transaksi, COALESCE(SUM(amount), 0) AS total_pendapatan FROM day_pass_payments dp WHERE dp.status = 'confirmed'${dayPass.where} GROUP BY payment_method`, dayPass.values);
+  const by = new Map();
+  for (const row of [...byMethod.rows, ...dayPassByMethod.rows]) {
+    const current = by.get(row.payment_method) ?? { payment_method: row.payment_method, total_transaksi: 0, total_pendapatan: 0 };
+    current.total_transaksi += row.total_transaksi;
+    current.total_pendapatan = Number(current.total_pendapatan) + Number(row.total_pendapatan);
+    by.set(row.payment_method, current);
+  }
+  return {
+    total_transaksi: summary.rows[0].total_transaksi + dayPassSummary.rows[0].total_transaksi,
+    total_pendapatan: Number(summary.rows[0].total_pendapatan) + Number(dayPassSummary.rows[0].total_pendapatan),
+    by_metode: [...by.values()]
+  };
 }
 
 export async function combinedRevenueReport({ from, to, jenis, metode, page = 1, limit = 20 }) {
@@ -58,6 +73,10 @@ export async function combinedRevenueReport({ from, to, jenis, metode, page = 1,
     SELECT mp.id, 'membership'::text, mp.transaction_code, mp.created_at, mp.amount,
       mp.payment_method, u.full_name, p.name, mp.status FROM membership_payments mp
       JOIN users u ON u.id = mp.member_id JOIN membership_plans p ON p.id = mp.plan_id WHERE ${MEMBERSHIP_REVENUE_ELIGIBLE}
+    UNION ALL
+    SELECT dp.id, 'membership'::text, dp.transaction_code, dp.created_at, dp.amount,
+      dp.payment_method, u.full_name, 'Day Pass'::text, dp.status FROM day_pass_payments dp
+      JOIN users u ON u.id = dp.member_id WHERE dp.status = 'confirmed'
   ), filtered AS (SELECT * FROM revenue${filters.length ? ` WHERE ${filters.join(' AND ')}` : ''})`;
   const daily = await query(`${union} SELECT to_char(transaction_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS date,
     COUNT(*)::int AS total_transaksi, SUM(amount) AS total_pendapatan,

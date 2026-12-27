@@ -5,13 +5,27 @@ process.env.DATABASE_URL = 'postgresql://test:test@127.0.0.1:1/unused';
 const { sequelize, Category, Product, Attendance, User, QrToken } = await import('../src/models/index.js');
 const { listProducts } = await import('../src/services/productService.js');
 const { deleteCategory } = await import('../src/services/categoryService.js');
-const { listSubscriptions } = await import('../src/services/subscriptionService.js');
+const { listSubscriptions, listMySubscriptions } = await import('../src/services/subscriptionService.js');
 const { listAttendance, correctAttendance } = await import('../src/services/attendanceService.js');
 const { createMember } = await import('../src/services/memberService.js');
 const { errorHandler } = await import('../src/middleware/errorHandler.js');
 
 const page = { page: 2, limit: 5 };
 const id = '10000000-1111-4222-8333-123456789abc';
+
+test('membership history includes the original price and restricts the fallback to the matching payment', async t => {
+  const query = t.mock.method(sequelize, 'query', async () => []);
+  await listMySubscriptions(id);
+  const [sql] = query.mock.calls[0].arguments;
+  assert.match(sql, /"Subscription"\."price_snapshot"/);
+  assert.match(sql, /CASE WHEN "Subscription".price_snapshot IS NULL THEN/);
+  assert.match(sql, /SELECT mp.amount FROM membership_payments mp/);
+  assert.match(sql, /mp.subscription_id = "Subscription".id AND mp.member_id = "Subscription".user_id/);
+  assert.match(sql, /mp.plan_id = "Subscription".plan_id AND mp.status = 'confirmed'/);
+  assert.match(sql, /AS "legacy_payment_amount"/);
+  assert.ok(sql.includes(`"Subscription"."user_id" = '${id}'`));
+  assert.doesNotMatch(sql, /"plan"\."price"|request_snapshot|idempotency_key/);
+});
 
 test('ORM joins preserve visibility, effective membership filters, and pagination', async t => {
   const sql = [];

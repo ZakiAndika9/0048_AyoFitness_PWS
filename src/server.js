@@ -15,6 +15,7 @@ import attendanceRoutes from './routes/attendance.routes.js';
 import salesRoutes from './routes/sales.routes.js';
 import reportsRoutes from './routes/reports.routes.js';
 import membershipPaymentRoutes from './routes/membershipPayments.routes.js';
+import dayPassesRoutes from './routes/dayPasses.routes.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { UPLOADS_DIR } from './services/productStorage.js';
 import { testSequelizeConnection } from './config/database.js';
@@ -67,6 +68,7 @@ app.use('/attendance', attendanceRoutes);
 app.use('/sales', salesRoutes);
 app.use('/reports', reportsRoutes);
 app.use('/membership-payments', membershipPaymentRoutes);
+app.use('/day-passes', dayPassesRoutes);
 
 // Web App SPA fallback for non-API browser navigation
 app.get('/', (_req, res) => {

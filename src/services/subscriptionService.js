@@ -19,7 +19,7 @@ const SELECT_SUBSCRIPTION = `
   SELECT s.id, s.user_id, s.plan_id,
          to_char(s.start_date, 'YYYY-MM-DD') AS start_date,
          to_char(s.end_date, 'YYYY-MM-DD') AS end_date,
-         s.status, s.created_by, s.created_at, s.updated_at,
+         s.status, s.price_snapshot, s.created_by, s.created_at, s.updated_at,
          u.member_code, u.full_name AS member_name, u.email AS member_email, p.name AS plan_name,
          p.duration_days AS plan_duration_days,
          creator.full_name AS created_by_name,
@@ -35,7 +35,7 @@ function notFound() { const error = new Error('Data membership tidak ditemukan.'
 const effectiveStatus = literal(effectiveStatusSql('"Subscription"'));
 const subscriptionOptions = {
   attributes: [
-    'id', 'user_id', 'plan_id', 'start_date', 'end_date', 'status', 'created_by', 'created_at', 'updated_at',
+    'id', 'user_id', 'plan_id', 'start_date', 'end_date', 'status', 'price_snapshot', 'created_by', 'created_at', 'updated_at',
     [col('member.member_code'), 'member_code'], [col('member.full_name'), 'member_name'],
     [col('member.email'), 'member_email'], [col('plan.name'), 'plan_name'],
     [col('plan.duration_days'), 'plan_duration_days'], [col('creator.full_name'), 'created_by_name'],
@@ -61,7 +61,19 @@ export function listSubscriptions(filters) {
 }
 
 export function listMySubscriptions(userId) {
-  return Subscription.findAll({ ...subscriptionOptions, where: { user_id: userId }, raw: true });
+  // Older periods can lack a snapshot. Only the matching confirmed payment
+  // can supply a historical amount, never the current membership plan price.
+  const legacyAmount = literal(`CASE WHEN "Subscription".price_snapshot IS NULL THEN (
+    SELECT mp.amount FROM membership_payments mp
+    WHERE mp.subscription_id = "Subscription".id AND mp.member_id = "Subscription".user_id
+      AND mp.plan_id = "Subscription".plan_id AND mp.status = 'confirmed'
+  ) END`);
+  return Subscription.findAll({
+    ...subscriptionOptions,
+    attributes: [...subscriptionOptions.attributes, [legacyAmount, 'legacy_payment_amount']],
+    where: { user_id: userId },
+    raw: true
+  });
 }
 
 export async function createSubscription(data, createdBy) {

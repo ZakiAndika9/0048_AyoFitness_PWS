@@ -26,7 +26,7 @@ Lihat [spesifikasi Web Service](docs/SRS-PWS.md), [aturan check-in manual](docs/
 | Minimal 4 Entitas Berelasi | **12 entitas saling berelasi** (One-to-Many & Many-to-Many) |
 | Minimal 5 Fitur CRUDS | Member, Paket Membership, Data Membership (Subscriptions), Kategori, Produk, + Kehadiran, POS/Penjualan, Pembayaran Membership, Laporan |
 | File Upload (Multer) | Upload & hapus gambar produk (`POST/DELETE /products/:id/image`) via **Multer** dan Supabase Storage (JPG/PNG/WEBP, maks. 2 MiB) |
-| Swagger / OpenAPI (`/api-docs/`) | OpenAPI 3.1, 63 operasi pada 41 path, autentikasi Bearer, skema request dan response. Spesifikasi JSON tersedia di `/api-docs.json`. |
+| Swagger / OpenAPI (`/api-docs/`) | OpenAPI 3.1, 64 operasi pada 42 path, autentikasi Bearer, skema request dan response. Spesifikasi JSON tersedia di `/api-docs.json`. |
 | Deployment Vercel & Supabase | Siap deploy ke Vercel (`vercel.json`, `api/index.js`) dengan koneksi PostgreSQL SSL ke Supabase |
 | Web Frontend | Antarmuka web responsif (Member & Admin) dengan identitas visual AyoFitness (`#FF4B0A`, `#292D38`, Plus Jakarta Sans) di `public/` |
 
@@ -230,7 +230,8 @@ Ketuk tombol chat **Ayo AI** di pojok kanan bawah halaman member. Di HP, tombol 
 - `POST /chat` memverifikasi ulang membership dari akun pada JWT. Batas per akun adalah 12 permintaan per menit per proses server dan 800 karakter untuk setiap pertanyaan. Pembatas ini tidak dibagi antarinstans Vercel.
 - Tanpa kunci API, **Panduan lokal** menggunakan pencocokan TF-IDF terhadap contoh pertanyaan dalam `src/services/chatKnowledge.js`. Coba “Bagaimana cara check-in?” atau “Kapan membership saya berakhir?”. Jawaban lokal terbatas pada topik yang tersedia.
 - Untuk mengaktifkan percakapan generatif, isi `GEMINI_API_KEY` di environment **server** lalu mulai ulang server atau deploy ulang. Model bawaan adalah `gemini-3.5-flash-lite`. Sesuaikan `GEMINI_MODEL` jika perlu. Penggunaan API dapat dikenai biaya. Jangan menaruh kunci di folder `public` atau Git.
-- Ayo AI selalu mengirim pertanyaan dan maksimal tiga pasang pesan sebelumnya ke penyedia saat kunci tersedia. Aplikasi tidak melampirkan profil, token, atau data paket. Pertanyaan masa aktif dijawab di server sendiri. Hindari mengetik data pribadi. Jika penyedia gagal, jawaban beralih ke panduan lokal dan sumbernya ditampilkan di chat.
+- Saat kunci tersedia, Ayo AI dapat mengirim pertanyaan dan maksimal tiga pasang pesan sebelumnya ke Google Gemini. Aplikasi tidak melampirkan profil, token, atau data paket. Pertanyaan masa aktif dijawab di server sendiri. Hindari mengetik data pribadi. Jika penyedia gagal, jawaban beralih ke panduan lokal dan sumbernya ditampilkan di chat.
+- Jalankan `npm run check:gemini` untuk mengirim satu pertanyaan uji tanpa data member. Perintah ini memakai kuota Gemini.
 - Aplikasi menyimpan hingga 40 pasang pesan di memori halaman, tanpa tabel atau migrasi baru. **Chat baru**, muat ulang halaman, atau keluar akun akan menghapus percakapan dari tampilan.
 
 Jalankan `node --test test/chat.test.js` untuk pengujian dengan data tiruan. Untuk verifikasi langsung, coba akun uji sebelum dan setelah konfirmasi pembayaran, lalu batalkan pembayaran uji dan pastikan pesan berikutnya ditolak dengan HTTP 403.
@@ -257,6 +258,10 @@ Jalankan `node --test test/chat.test.js` untuk pengujian dengan data tiruan. Unt
    - Health Check: `http://localhost:3000/health`
 
 ## Akses data melalui Sequelize
+
+Jika muncul `getaddrinfo ENOTFOUND` pada host langsung Supabase dan jaringan hanya mendukung IPv4, buka **Connect → Session pooler** di dashboard proyek. Gunakan URI lengkap yang disediakan untuk `DATABASE_URL`. Pastikan pengguna berbentuk `postgres.<project-ref>`, host sesuai proyek, dan port `5432`. Gunakan kata sandi database yang sudah di-encode untuk URL. Lihat [panduan koneksi Supabase](https://supabase.com/docs/guides/database/connecting-to-postgres).
+
+Setelah menyimpan `.env`, jalankan `npm run check:database` untuk menguji DNS dan koneksi kedua klien tanpa mengubah data. Mulai ulang server agar konfigurasi baru dibaca. Untuk deployment, atur variabel lingkungan di Vercel secara terpisah.
 
 Sequelize dan `pg` menggunakan `DATABASE_URL` yang sama. Buat struktur database baru dengan `database/schema.sql`. Aplikasi tidak memanggil `sequelize.sync()` sehingga constraint, trigger nomor member, dan data lama tetap terjaga.
 

@@ -9,6 +9,7 @@
     "dev": "node --watch src/server.js",
     "test": "node --test test/*.test.js",
     "check:deployment": "node scripts/check-deployment.js",
+    "check:database": "node scripts/check-database.js",
     "check:gemini": "node scripts/check-gemini.js",
     "check:password-reset": "node scripts/check-password-reset.js"
   },
